@@ -1,0 +1,13 @@
+{
+  "baseline_logistic_regression_test": {
+    "roc_auc": 0.8448,
+    "pr_auc": 0.6588,
+    "f1": 0.6213
+  },
+  "pytorch_mlp_test": {
+    "roc_auc": 0.8417,
+    "pr_auc": 0.6417,
+    "f1": 0.623
+  },
+  "best_val_roc_auc": 0.8419
+}

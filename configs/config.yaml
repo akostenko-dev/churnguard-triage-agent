@@ -1,0 +1,31 @@
+paths:
+  raw_dir: "data/raw"
+  processed_dir: "data/processed"
+  knowledge_base_dir: "data/knowledge_base"
+  artifacts_dir: "artifacts"
+  chroma_dir: "artifacts/chroma_db"
+
+ml:
+  random_seed: 42
+  test_size: 0.15
+  val_size: 0.15
+  hidden_dims: [64, 32]
+  dropout: 0.35
+  learning_rate: 0.0005
+  weight_decay: 0.01
+  batch_size: 64
+  epochs: 25
+  churn_threshold: 0.70
+
+rag:
+  collection_name: "novatel_policies"
+  embedding_model: "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+  chunk_size: 400
+  chunk_overlap: 60
+  top_k: 3
+
+agent:
+  max_retries: 2
+
+llm:
+  model_name: "Qwen/Qwen3-4B-Instruct-2507"

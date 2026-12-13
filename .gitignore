@@ -1,0 +1,30 @@
+# Virtual environments & Python bytecode
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# OS & IDEs
+.DS_Store
+.vscode/
+.idea/
+
+# Environment variables
+.env
+
+# Datasets & vector store (reproducible via scripts)
+data/raw/*
+!data/raw/.gitkeep
+data/processed/*
+!data/processed/.gitkeep
+data/chroma/*
+!data/chroma/.gitkeep
+
+# Trained model binaries (keep metrics.json tracked if desired)
+artifacts/*
+!artifacts/.gitkeep
+!artifacts/metrics.json
