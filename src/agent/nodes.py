@@ -1,9 +1,14 @@
+import re
 from typing import Literal
 from src.agent.llm import QwenTransformersClient
 from src.agent.state import DraftReply, TriageState
 from src.ml.predict import ChurnPredictor
 from src.rag.retriever import KnowledgeRetriever
 from src.schemas.models import ParsedTicket, RetrievedChunk
+
+
+# Matches the number in a percentage: "15%", "15 %", "12.5%"
+PERCENT_PATTERN = r"\d+(?:\.\d+)?(?=\s*%)"
 
 
 # LangGraph nodes with explicit branching based on churn risk level
@@ -27,9 +32,25 @@ class TriageNodes:
             "trace": state.get("trace", []) + ["predict_churn"],
         }
 
+    # Node 2: ticket classification via Qwen
+    def parse_ticket(self, state: TriageState) -> dict:
+        request = state["request"]
+        parsed = self.llm.generate_structured(
+            system_prompt=(
+                "You are a telecom customer support triage classifier for NovaTel. "
+                "Classify the customer ticket accurately."
+            ),
+            user_prompt=f"Customer ticket:\n{request.text}",
+            schema_cls=ParsedTicket,
+        )
+        return {
+            "parsed": parsed,
+            "trace": state.get("trace", []) + ["parse_ticket"],
+        }
+
     # Conditional router: directs ticket to retention flow or standard support
     def route_by_risk(self, state: TriageState) -> Literal["high_risk_flow", "standard_flow"]:
-        if state["churn"].risk_level == "high":
+        if state["churn"].risk_level == "high" or state["parsed"].wants_to_cancel:
             return "high_risk_flow"
         return "standard_flow"
 
@@ -48,7 +69,7 @@ class TriageNodes:
                 if hit["source"] == "retention.md":
                     sources.append(RetrievedChunk(**hit))
 
-        if len(request.text.strip()) < 15:
+        if state["parsed"].needs_clarification:
             route = "clarification_needed"
         elif request.customer.monthly_charges >= 80.0:
             route = "vip_escalation"
@@ -66,8 +87,8 @@ class TriageNodes:
         request = state["request"]
 
         raw_hits = self.retriever.search(request.text)
-        sources = [RetrievedChunk(**hit) for hit in raw_hits]
-        route = "clarification_needed" if len(request.text.strip()) < 15 else "auto_reply"
+        sources = [RetrievedChunk(**hit) for hit in raw_hits if hit["source"] != "retention.md"]
+        route = "clarification_needed" if state["parsed"].needs_clarification else "auto_reply"
 
         return {
             "sources": sources,
@@ -81,23 +102,21 @@ class TriageNodes:
         churn = state["churn"]
         sources = state["sources"]
 
-        parsed = self.llm.generate_structured(
-            system_prompt=(
-                "You are a telecom customer support triage classifier for NovaTel. "
-                "Classify the customer ticket accurately."
-            ),
-            user_prompt=f"Customer ticket:\n{request.text}",
-            schema_cls=ParsedTicket,
-        )
-
         policies_context = "\n\n---\n\n".join(
             f"[Document: {s.source}]\n{s.text}" for s in sources
         )
+        retention_allowed = any(s.source == "retention.md" for s in sources)
         retention_instruction = (
             "Retention offers ARE permitted strictly according to retention.md."
-            if churn.risk_level == "high"
-            else "Customer is NOT high churn risk: set retention_offer to null and do NOT offer retention discounts."
+            if retention_allowed
+            else "Retention offers are NOT permitted: set retention_offer to null and do NOT offer retention discounts."
         )
+
+        if state["route"] == "clarification_needed":
+            retention_instruction = (
+                "The ticket is unclear: ask one short clarifying question, "
+                "do NOT offer anything and set retention_offer to null."
+            )
 
         draft = self.llm.generate_structured(
             system_prompt=(
@@ -119,10 +138,15 @@ class TriageNodes:
             schema_cls=DraftReply,
         )
 
-        grounded = not (churn.risk_level != "high" and draft.retention_offer is not None)
+        # Every percentage in the reply must appear in the policies the LLM was given
+        reply_text = f"{draft.final_response} {draft.retention_offer or ''}"
+        allowed_percents = set(re.findall(PERCENT_PATTERN, policies_context))
+        used_percents = set(re.findall(PERCENT_PATTERN, reply_text))
+        offer_ok = retention_allowed or draft.retention_offer is None
+        grounded = offer_ok and used_percents <= allowed_percents
 
         return {
-            "parsed": parsed,
+            "route": state["route"] if grounded else "human_review",
             "draft": draft,
             "grounded": grounded,
             "trace": state.get("trace", []) + ["generate_reply"],

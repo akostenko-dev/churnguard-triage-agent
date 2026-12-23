@@ -24,7 +24,7 @@ class TriageState(TypedDict, total=False):
     request: TicketRequest
     churn: ChurnScoreResult
     sources: list[RetrievedChunk]
-    route: Literal["auto_reply", "vip_escalation", "clarification_needed"]
+    route: Literal["auto_reply", "vip_escalation", "clarification_needed", "human_review"]
     parsed: ParsedTicket
     draft: DraftReply
     grounded: bool
