@@ -4,11 +4,22 @@ from src.agent.llm import QwenTransformersClient
 from src.agent.state import DraftReply, TriageState
 from src.ml.predict import ChurnPredictor
 from src.rag.retriever import KnowledgeRetriever
-from src.schemas.models import ParsedTicket, RetrievedChunk
+from src.schemas.models import CustomerProfile, ParsedTicket, RetrievedChunk
 
 
 # Matches the number in a percentage: "15%", "15 %", "12.5%"
 PERCENT_PATTERN = r"\d+(?:\.\d+)?(?=\s*%)"
+
+
+# Pick the retention offer by the rules in retention.md, highest-priority segment first
+def select_offer(customer: CustomerProfile) -> str | None:
+    if customer.tenure_months >= 24:
+        return "25% discount for 6 months"
+    if customer.monthly_charges > 70 and customer.internet_service == "Fiber optic":
+        return "15% discount for 6 months and a one-time $15 account credit"
+    if customer.contract_type == "Month-to-month" and customer.tenure_months < 12:
+        return "20% discount for 3 months when upgrading to a one-year contract"
+    return None
 
 
 # LangGraph nodes with explicit branching based on churn risk level
@@ -54,7 +65,7 @@ class TriageNodes:
             return "high_risk_flow"
         return "standard_flow"
 
-    # High-risk branch: injects retention.md and assigns VIP escalation for high-value accounts
+    # Retention branch (high churn risk or intent to cancel): VIPs and leaving customers go to a human
     def high_risk_flow(self, state: TriageState) -> dict:
         request = state["request"]
 
@@ -73,6 +84,8 @@ class TriageNodes:
             route = "clarification_needed"
         elif request.customer.monthly_charges >= 80.0:
             route = "vip_escalation"
+        elif state["parsed"].wants_to_cancel:
+            route = "human_review"
         else:
             route = "auto_reply"
 
@@ -99,23 +112,28 @@ class TriageNodes:
     # Final node: ticket classification and response generation via Qwen
     def generate_reply(self, state: TriageState) -> dict:
         request = state["request"]
-        churn = state["churn"]
         sources = state["sources"]
 
+        # retention.md only unlocks an offer; its internal wording is never shown to the LLM
         policies_context = "\n\n---\n\n".join(
-            f"[Document: {s.source}]\n{s.text}" for s in sources
+            f"[Document: {s.source}]\n{s.text}" for s in sources if s.source != "retention.md"
         )
         retention_allowed = any(s.source == "retention.md" for s in sources)
-        retention_instruction = (
-            "Retention offers ARE permitted strictly according to retention.md."
-            if retention_allowed
-            else "Retention offers are NOT permitted: set retention_offer to null and do NOT offer retention discounts."
-        )
+        offer = None
 
         if state["route"] == "clarification_needed":
             retention_instruction = (
                 "The ticket is unclear: ask one short clarifying question, "
                 "do NOT offer anything and set retention_offer to null."
+            )
+        else:
+            offer = select_offer(request.customer) if retention_allowed else None
+            retention_instruction = (
+                f"You MUST include this approved offer in the reply, with its exact terms: {offer}. "
+                "Introduce it with 'We would like to offer you'. "
+                "Do not add other discounts or combine it with a direct card refund."
+                if offer
+                else "Discounts are NOT permitted: set retention_offer to null and do NOT offer any."
             )
 
         draft = self.llm.generate_structured(
@@ -123,6 +141,8 @@ class TriageNodes:
                 "You are a senior support specialist at NovaTel. "
                 "Write a helpful response strictly following the provided company policies. "
                 "Never invent discounts or refund terms not explicitly stated in the documents. "
+                "Never mention churn risk, customer segments, internal policies or the reason for an offer. "
+                "Never state the cause of an outage or promise a credit unless the ticket and policies clearly support it. "
                 f"{retention_instruction}"
             ),
             user_prompt=(
@@ -130,20 +150,27 @@ class TriageNodes:
                 f"- Tenure: {request.customer.tenure_months} months\n"
                 f"- Contract: {request.customer.contract_type}\n"
                 f"- MonthlyCharges: ${request.customer.monthly_charges}\n"
-                f"- InternetService: {request.customer.internet_service}\n"
-                f"- Predicted Churn Risk: {churn.risk_level.upper()} ({churn.churn_prob})\n\n"
+                f"- InternetService: {request.customer.internet_service}\n\n"
                 f"Customer Ticket:\n{request.text}\n\n"
                 f"Retrieved Company Policies:\n{policies_context}"
             ),
             schema_cls=DraftReply,
         )
 
-        # Every percentage in the reply must appear in the policies the LLM was given
+        # Percentages must come from the policies or the approved offer
         reply_text = f"{draft.final_response} {draft.retention_offer or ''}"
-        allowed_percents = set(re.findall(PERCENT_PATTERN, policies_context))
+        offer_percents = set(re.findall(PERCENT_PATTERN, offer or ""))
+        allowed_percents = set(re.findall(PERCENT_PATTERN, policies_context)) | offer_percents
         used_percents = set(re.findall(PERCENT_PATTERN, reply_text))
-        offer_ok = retention_allowed or draft.retention_offer is None
+        # The customer must actually see the approved offer, and get none if none was approved
+        if offer:
+            offer_ok = offer_percents <= set(re.findall(PERCENT_PATTERN, draft.final_response))
+        else:
+            offer_ok = draft.retention_offer is None
         grounded = offer_ok and used_percents <= allowed_percents
+
+        # The offer field is set by the rules, not by the LLM
+        draft = draft.model_copy(update={"retention_offer": offer})
 
         return {
             "route": state["route"] if grounded else "human_review",

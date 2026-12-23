@@ -107,7 +107,10 @@ class ParsedTicket(BaseModel):
         description="True only if the customer says they want to cancel, leave or switch to a competitor. False for refund requests alone."
     )
     needs_clarification: bool = Field(
-        description="True only if the ticket is too vague to tell what the customer needs."
+        description=(
+            "True if the ticket does not name a specific problem or request, e.g. 'It doesn't work'. "
+            "False if the topic is clear even when details are missing, e.g. 'My internet is slow'."
+        )
     )
     summary: str
 
