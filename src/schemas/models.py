@@ -1,6 +1,16 @@
 from enum import Enum
 from typing import Any, Literal
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
+
+# Add-ons that the Telco dataset marks as "No internet service" when there is no internet
+INTERNET_ADDONS = (
+    "online_security",
+    "online_backup",
+    "device_protection",
+    "tech_support",
+    "streaming_tv",
+    "streaming_movies",
+)
 
 
 class TicketCategory(str, Enum):
@@ -18,7 +28,7 @@ class UrgencyLevel(str, Enum):
     CRITICAL = "critical"
 
 
-class CustomerProfile(BaseModel):
+class CustomerProfile(BaseModel, extra="forbid"):
     customer_id: str
     tenure_months: int = Field(ge=0)
     monthly_charges: float = Field(ge=0.0)
@@ -33,7 +43,7 @@ class CustomerProfile(BaseModel):
     dependents: Literal["Yes", "No"] = "No"
     phone_service: Literal["Yes", "No"] = "Yes"
     multiple_lines: Literal["Yes", "No", "No phone service"] = "No"
-    internet_service: Literal["DSL", "Fiber optic", "No"] = "Fiber optic"
+    internet_service: Literal["DSL", "Fiber optic", "No"]
     online_security: Literal["Yes", "No", "No internet service"] = "No"
     online_backup: Literal["Yes", "No", "No internet service"] = "No"
     device_protection: Literal["Yes", "No", "No internet service"] = "No"
@@ -46,7 +56,17 @@ class CustomerProfile(BaseModel):
         "Mailed check",
         "Bank transfer (automatic)",
         "Credit card (automatic)",
-    ] = "Electronic check"
+    ]
+
+    # Keep dependent fields consistent with the values the churn model saw in training
+    @model_validator(mode="after")
+    def align_dependent_services(self) -> "CustomerProfile":
+        if self.internet_service == "No":
+            for name in INTERNET_ADDONS:
+                setattr(self, name, "No internet service")
+        if self.phone_service == "No":
+            self.multiple_lines = "No phone service"
+        return self
 
     # Return a dictionary matching the exact column names expected by preprocessor.joblib
     def to_model_dict(self) -> dict[str, Any]:
@@ -73,7 +93,7 @@ class CustomerProfile(BaseModel):
         }
 
 
-class TicketRequest(BaseModel):
+class TicketRequest(BaseModel, extra="forbid"):
     ticket_id: str
     text: str = Field(min_length=5)
     customer: CustomerProfile
@@ -83,6 +103,12 @@ class ParsedTicket(BaseModel):
     category: TicketCategory
     urgency: UrgencyLevel
     mentions_refund_or_cancel: bool
+    wants_to_cancel: bool = Field(
+        description="True only if the customer says they want to cancel, leave or switch to a competitor. False for refund requests alone."
+    )
+    needs_clarification: bool = Field(
+        description="True only if the ticket is too vague to tell what the customer needs."
+    )
     summary: str
 
 
@@ -101,7 +127,7 @@ class RetrievedChunk(BaseModel):
 
 class TriageResponse(BaseModel):
     ticket_id: str
-    route: Literal["auto_reply", "vip_escalation", "clarification_needed"]
+    route: Literal["auto_reply", "vip_escalation", "clarification_needed", "human_review"]
     parsed: ParsedTicket
     churn: ChurnScoreResult
     sources: list[RetrievedChunk]

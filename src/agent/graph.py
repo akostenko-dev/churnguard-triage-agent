@@ -28,13 +28,15 @@ class SupportTriageAgent:
         builder = StateGraph(TriageState)
 
         builder.add_node("predict_churn", self.nodes.predict_churn)
+        builder.add_node("parse_ticket", self.nodes.parse_ticket)
         builder.add_node("high_risk_flow", self.nodes.high_risk_flow)
         builder.add_node("standard_flow", self.nodes.standard_flow)
         builder.add_node("generate_reply", self.nodes.generate_reply)
 
         builder.add_edge(START, "predict_churn")
+        builder.add_edge("predict_churn", "parse_ticket")
         builder.add_conditional_edges(
-            "predict_churn",
+            "parse_ticket",
             self.nodes.route_by_risk,
             {
                 "high_risk_flow": "high_risk_flow",
